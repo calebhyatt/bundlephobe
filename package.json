@@ -1,0 +1,41 @@
+{
+  "name": "bundlephobe",
+  "version": "0.0.1",
+  "description": "",
+  "main": "dist/index.js",
+  "bin": {
+    "bp": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc && node dist/cli.js",
+    "prepublishOnly": "npm run build"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/calebhyatt/bundlephobe.git"
+  },
+  "keywords": [
+    "bundlephobia",
+    "npm",
+    "bundle-size",
+    "analysis"
+  ],
+  "author": "Caleb Hyatt",
+  "license": "MIT",
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/calebhyatt/bundlephobe/issues"
+  },
+  "homepage": "https://github.com/calebhyatt/bundlephobe#readme",
+  "devDependencies": {
+    "@types/node": "^26.1.0",
+    "@types/tar": "^6.1.13",
+    "rolldown": "^1.1.4",
+    "typescript": "^6.0.3"
+  },
+  "dependencies": {
+    "semver": "^7.8.5",
+    "tar": "^7.5.19"
+  }
+}
