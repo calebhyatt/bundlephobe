@@ -1,74 +1,108 @@
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
-import { parsePackageString, downloadPackage, getPackageMetadata } from './npm.js';
+import { parsePackageString, getPackageMetadata, installPackage } from './npm.js';
 import { bundlePackage } from './bundler.js';
-import { formatReport, formatTableReport } from './report.js';
+import { formatReport, formatTableReport, type ScanResult } from './report.js';
 
-export async function scanPackage(packageString: string): Promise<void> {
-  const { name, version } = parsePackageString(packageString);
+const DEFAULT_CONCURRENCY = 4;
 
-  console.log(`Fetching metadata for ${name}...`);
-  const metadata = await getPackageMetadata(name, version);
+type Logger = (message: string) => void;
 
-  console.log(`Downloading ${name}@${metadata.version}...`);
-  const tempDir = await downloadPackage(name, metadata.version);
+/** Resolves, installs, bundles and measures one package. `spec` is a version, range or tag. */
+export async function measurePackage(
+  name: string,
+  spec?: string,
+  log: Logger = () => {}
+): Promise<ScanResult> {
+  log(`Resolving ${name}@${spec ?? 'latest'}...`);
+  const metadata = await getPackageMetadata(name, spec);
 
-  console.log(`Bundling ${name}@${metadata.version}...`);
-  const { gzipSize, minSize } = await bundlePackage(tempDir, name);
+  log(`Installing ${metadata.name}@${metadata.version}...`);
+  const { dir, cleanup } = await installPackage(metadata.name, metadata.version);
 
-  formatReport(name, metadata.version, gzipSize, minSize);
+  try {
+    log(`Bundling ${metadata.name}@${metadata.version}...`);
+    const bundle = await bundlePackage(dir, metadata.name, metadata.peerDependencies);
+    return { name: metadata.name, version: metadata.version, ...bundle };
+  } finally {
+    cleanup();
+  }
 }
 
-export async function scanPackageJson(filePath: string): Promise<void> {
+export async function scanPackage(packageString: string): Promise<ScanResult> {
+  const { name, version } = parsePackageString(packageString);
+  const result = await measurePackage(name, version, console.log);
+  console.log('\n' + formatReport(result));
+  return result;
+}
+
+/** Runs `worker` over `items` with at most `limit` in flight, preserving result order. */
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await worker(items[i], i);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+
+interface Manifest {
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+}
+
+/** The [name, spec] pairs to scan. A name listed in both keeps its `dependencies` spec. */
+export function collectDependencies(
+  manifest: Manifest,
+  includeDevDeps = false
+): Array<[string, string]> {
+  return Object.entries({
+    ...(includeDevDeps ? manifest.devDependencies : {}),
+    ...manifest.dependencies,
+  });
+}
+
+export async function scanPackageJson(
+  filePath: string,
+  { scanDevDeps = false, concurrency = DEFAULT_CONCURRENCY } = {}
+): Promise<ScanResult[]> {
   const fullPath = resolve(filePath);
   const packageJson = JSON.parse(readFileSync(fullPath, 'utf-8'));
 
-  const dependencies: Record<string, string> = {
-    ...packageJson.dependencies,
-    ...packageJson.devDependencies,
-  };
-
-  const packages = Object.entries(dependencies).map(([name, version]) => ({
-    name,
-    version,
-  }));
+  const packages = collectDependencies(packageJson, scanDevDeps);
 
   if (packages.length === 0) {
-    console.log('No dependencies found.');
-    return;
+    const skippedDevDeps = !scanDevDeps && collectDependencies(packageJson, true).length > 0;
+    console.log(
+      `No dependencies found.${skippedDevDeps ? ' Use --scanDevDeps to scan devDependencies.' : ''}`
+    );
+    return [];
   }
 
   console.log(`Found ${packages.length} packages to scan.\n`);
 
-  const results: Array<{
-    name: string;
-    version: string;
-    gzipSize: number;
-    minSize: number;
-  }> = [];
-
-  for (let i = 0; i < packages.length; i++) {
-    const pkg = packages[i];
-    console.log(`[${i + 1}/${packages.length}] Scanning ${pkg.name}...`);
-
+  let done = 0;
+  const outcomes = await mapWithConcurrency(packages, concurrency, async ([name, spec]) => {
     try {
-      const metadata = await getPackageMetadata(pkg.name, pkg.version);
-      const tempDir = await downloadPackage(pkg.name, metadata.version);
-      const { gzipSize, minSize } = await bundlePackage(tempDir, pkg.name);
-
-      results.push({
-        name: pkg.name,
-        version: metadata.version,
-        gzipSize,
-        minSize,
-      });
+      const result = await measurePackage(name, spec);
+      console.log(`[${++done}/${packages.length}] ✓ ${name}@${result.version}`);
+      return result;
     } catch (error) {
-      console.warn(
-        `  ⚠️  Skipped: ${error instanceof Error ? error.message : String(error)}`
-      );
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn(`[${++done}/${packages.length}] ⚠️  Skipped ${name}: ${message}`);
+      return null;
     }
-  }
+  });
 
-  console.log('\n');
-  formatTableReport(results);
+  const results = outcomes.filter((r): r is ScanResult => r !== null);
+  console.log('\n' + formatTableReport(results));
+  return results;
 }
