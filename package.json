@@ -1,6 +1,6 @@
 {
   "name": "bundlephobe",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Find the cost of adding an npm package to your bundle, from the command line",
   "main": "dist/index.js",
   "bin": {
